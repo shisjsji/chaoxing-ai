@@ -275,6 +275,8 @@ $('btnLogin').onclick = async () => {
       $('login-hint').textContent = r.message || '登录状态已保存';
       flashIcon(btn, 'success');
       await refreshWho();
+      // 侧栏底部也要跟着换成新账号，否则界面还显示上一个号
+      if (window.refreshAccountTag) await refreshAccountTag();
       await loadExams();
     } catch (e) {
       $('login-hint').textContent = '读取登录状态失败：' + e.message;
@@ -292,7 +294,9 @@ $('btnLogin').onclick = async () => {
       || '在下方窗口里登录，完成后点「我已完成登录」';
     flashIcon(btn, 'success');
   } catch (e) {
-    $('login-hint').textContent = '打不开登录页：' + e.message;
+    // 直接把服务端的原因显示出来：例如「刷课任务正在运行，请先停止再换账号」。
+    // 以前统一加「打不开登录页」，用户根本看不出是被什么挡住了。
+    $('login-hint').textContent = e.message;
     flashIcon(btn, 'failed');
   }
 };

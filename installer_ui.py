@@ -39,7 +39,7 @@ from install_common import (
     taskkill_app,
 )
 
-APP_VERSION = "3.9.1"
+APP_VERSION = "3.9.2"
 
 app = Flask("installer", static_folder=None)
 

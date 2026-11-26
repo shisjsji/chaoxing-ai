@@ -22,7 +22,7 @@ import requests
 
 from api.logger import logger
 
-APP_VERSION = "3.9.1"
+APP_VERSION = "3.9.2"
 APP_NAME = "超星AI答题"
 
 CHECK_TIMEOUT = 8
@@ -48,6 +48,13 @@ PS1_PATH = os.path.join(tempfile.gettempdir(), "chaoxing_update.ps1")
 # 内置更新日志：断网时也能在界面里看到本版改了什么。
 # 新增版本时同步更新 CHANGELOG.md 与服务端 version.json 的 highlights。
 RELEASES = {
+    "3.9.2": [
+        "修「换了账号界面还显示上一个号」：侧栏账号跟实际登录态走",
+        "换账号被刷课挡住时，直接显示真正原因，不再说「打不开登录页」",
+        "修「考场窗口点不到开始考试」：每 2 秒补一次置顶，只改层级不动位置",
+        "更新包支持断点续传与重试，读超时放宽到 120 秒",
+        "修 3.9.1 的回归：单框简答题多行答案只填了第一行",
+    ],
     "3.9.1": [
         "修「数值选项稳定点错」：2.5 不再被当成 5，多个候选筛不出时交复核而不是瞎点",
         "修「负数答案答反」：−2 不再匹配到无符号选项",
@@ -509,11 +516,14 @@ def inspect_package(path: str) -> list:
     return problems
 
 
-def download(url: str, sha256: str = "", progress=None) -> str:
+def download(url: str, sha256: str = "", progress=None, attempts: int = 3) -> str:
     """下载更新包到临时目录，校验后返回路径。失败抛异常。
 
     progress(done, total) 每 256 KB 回调一次，total 取不到时为 0。
-    连接 15 秒、读取 60 秒超时：网络卡住会明确失败，而不是无限挂着。
+
+    包 170MB+，跨网下载经常半路断（反馈里出现过 27MB 中断、15 秒读超时）。
+    所以这里做三件事：读超时放宽到 120 秒、断了用 Range 续传、最多重试 3 次。
+    续传过的文件没法边下边算哈希，改成下完对整份文件算一次。
     """
     if not url:
         raise ValueError("缺少下载地址")
@@ -523,56 +533,74 @@ def download(url: str, sha256: str = "", progress=None) -> str:
     if free < 400 * 1024 * 1024:
         raise ValueError(f"系统盘剩余空间不足（{free // 1024 // 1024} MB），无法下载更新包")
 
-    digest = hashlib.sha256()
-    done_bytes = 0
-    total_bytes = 0
-    try:
-        with requests.get(url, stream=True, timeout=(15, 60)) as resp:
-            resp.raise_for_status()
-            total_bytes = int(resp.headers.get("Content-Length") or 0)
-            with open(target, "wb") as fp:
-                for chunk in resp.iter_content(1024 * 256):
-                    if not chunk:
-                        continue
-                    fp.write(chunk)
-                    digest.update(chunk)
-                    done_bytes += len(chunk)
-                    if progress:
-                        try:
-                            progress(done_bytes, total_bytes)
-                        except Exception:
-                            pass
-    except Exception:
+    last_error = None
+    for attempt in range(1, max(1, attempts) + 1):
         try:
-            os.remove(target)
-        except OSError:
-            pass
-        raise
+            _download_once(url, target, progress)
+            break
+        except Exception as exc:  # noqa: BLE001 - 网络异常种类太多，统一重试
+            last_error = exc
+            logger.warning(f"更新包下载第 {attempt} 次失败：{exc}")
+            if attempt >= attempts:
+                raise
+            time.sleep(2 * attempt)
 
-    if total_bytes and done_bytes < total_bytes:
-        try:
-            os.remove(target)
-        except OSError:
-            pass
-        raise ValueError(f"下载不完整（{done_bytes // 1024} KB / {total_bytes // 1024} KB）")
+    total_bytes = os.path.getsize(target) if os.path.exists(target) else 0
+    if not total_bytes:
+        raise ValueError(f"更新包下载失败：{last_error or '文件为空'}")
 
-    if sha256 and digest.hexdigest().lower() != sha256.lower():
-        try:
-            os.remove(target)
-        except OSError:
-            pass
-        raise ValueError("更新包校验失败（sha256 不匹配）")
+    if sha256:
+        digest = hashlib.sha256()
+        with open(target, "rb") as fp:
+            for chunk in iter(lambda: fp.read(1024 * 1024), b""):
+                digest.update(chunk)
+        if digest.hexdigest().lower() != sha256.lower():
+            _drop(target)
+            raise ValueError("更新包校验失败（sha256 不匹配），请重试")
 
     problems = inspect_package(target)
     if problems:
-        try:
-            os.remove(target)
-        except OSError:
-            pass
+        _drop(target)
         raise ValueError("更新包不完整：" + "；".join(problems))
 
-    logger.info(f"更新包已下载并通过校验: {target} ({done_bytes // 1024} KB)")
+    logger.info(f"更新包已下载并通过校验: {target} ({total_bytes // 1024} KB)")
     return target
+
+
+def _drop(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _download_once(url: str, target: str, progress=None) -> None:
+    """下到 target。已有半截文件时用 Range 续传，服务器不支持就从头来。"""
+    have = os.path.getsize(target) if os.path.exists(target) else 0
+    headers = {"Range": f"bytes={have}-"} if have else {}
+    with requests.get(url, stream=True, timeout=(15, 120), headers=headers) as resp:
+        if have and resp.status_code == 206:
+            mode, done = "ab", have
+            total = have + int(resp.headers.get("Content-Length") or 0)
+        else:
+            # 200 说明服务器没按 Range 返回（或被改成整包），只能从头写
+            resp.raise_for_status()
+            mode, done = "wb", 0
+            total = int(resp.headers.get("Content-Length") or 0)
+        resp.raise_for_status()
+        with open(target, mode) as fp:
+            for chunk in resp.iter_content(1024 * 256):
+                if not chunk:
+                    continue
+                fp.write(chunk)
+                done += len(chunk)
+                if progress:
+                    try:
+                        progress(done, total)
+                    except Exception:
+                        pass
+    if total and done < total:
+        raise ValueError(f"下载不完整（{done // 1024} KB / {total // 1024} KB），准备续传")
 
 
 def write_lock() -> None:

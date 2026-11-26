@@ -143,6 +143,7 @@ class Stage:
         self._active = False
         self._shown = False
         self._applied = None
+        self._zticks = 0
 
     # ---------- 对外 ----------
 
@@ -292,6 +293,18 @@ class Stage:
                 # 位置和样式都对，但窗口可能被别的东西挪走了（用户拖动主窗口、
                 # WinForms 重排）。核对一次实际位置，不对就重新摆。
                 if _client_rect(hwnd) == (rect[0], rect[1], rect[2], rect[3]):
+                    # 位置没动，但层级可能被主界面那个 WebView2 顶到下面去了：
+                    # 这时窗口看得见却点不着（反馈里「点不到开始考试」就是这样）。
+                    # 每 2 秒补一次置顶：只改 z 序，不动位置和大小，不会触发重排。
+                    self._zticks += 1
+                    if self._zticks >= max(1, int(2.0 / _POLL)):
+                        self._zticks = 0
+                        try:
+                            user32.SetWindowPos(
+                                wintypes.HWND(hwnd), None, 0, 0, 0, 0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+                        except Exception:
+                            return
                     continue
             if not _still_child(hwnd):
                 try:

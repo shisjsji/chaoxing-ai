@@ -1,5 +1,27 @@
 /* 启动初始化 */
 
+/* 侧栏底部的账号标签：以实际登录态为准。
+   以前只显示 config.ini 里的手机号，换账号后永远显示旧号，
+   用户看到的就是「已经切了账号，界面上还是之前那个」。
+   config 里的 username 只在没登录时当兜底提示。 */
+window.refreshAccountTag = async function () {
+  const el = $('nav-account');
+  if (!el) return;
+  try {
+    const r = await fetch('/api/login/who');
+    const d = await r.json();
+    if (d.ok) {
+      el.textContent = d.name ? ('已登录 · ' + d.name) : '已登录';
+      el.title = d.uid ? ('uid ' + d.uid) : '';
+      el.classList.add('ok');
+      return;
+    }
+  } catch (e) {}
+  el.classList.remove('ok');
+  el.title = '还没登录：到考试页点「登录学习通」';
+  el.textContent = '未登录';
+};
+
 /* ---------- 初始化 ---------- */
 (async function init() {
   try {
@@ -48,6 +70,10 @@
     }
     $('nav-account').textContent = c.username || '未配置账号';
   } catch (e) {}
+
+  // 再按实际登录态覆盖一次：换过账号的话，config 里的手机号是旧的
+  if (window.refreshAccountTag) refreshAccountTag();
+  setInterval(() => { if (window.refreshAccountTag) refreshAccountTag(); }, 15000);
 
   poll();
   setInterval(poll, 1000);

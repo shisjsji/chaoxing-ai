@@ -319,7 +319,7 @@ def click_option(win, key: str) -> None:
 
 
 FILL_JS = r"""
-(function (parts) {
+(function (full, parts) {
   var box = document.querySelector('.questionWrap') || document;
   var els = [].slice.call(box.querySelectorAll('.fillAnswer input, .fillAnswer textarea'));
   if (!els.length) {
@@ -342,15 +342,21 @@ FILL_JS = r"""
   }
   // 多空题不能把整段答案灌进第一个空、其余空全留白（等于答非所问还显示已答）。
   // 按空数把分段依次填进去；段数不够时空着并如实报告。
-  for (var i = 0; i < els.length; i++) {
-    var text = (parts.length > 1 && i < parts.length) ? parts[i] : parts[0];
-    if (parts.length > 1 && i >= parts.length) text = '';
-    put(els[i], text || '');
+  if (els.length === 1) {
+    // 单框（简答/论述）：必须整段填进去。按行拆分只适用于多空填空，
+    // 否则多行答案只剩第一行——这是上一版引入的回归。
+    put(els[0], full || parts.join('\n'));
+  } else {
+    // 多空题：按空数把分段依次填进去，段数不够的空着并如实报告
+    for (var i = 0; i < els.length; i++) {
+      var text = i < parts.length ? parts[i] : '';
+      put(els[i], text || '');
+    }
   }
   var filled = els.filter(function (e) { return (e.value || '').length > 0; }).length;
   if (!filled) return 'empty';
   return filled < els.length ? 'partial:' + filled + '/' + els.length : 'ok';
-})(%s)
+})(%s, %s)
 """
 
 
@@ -364,7 +370,8 @@ def fill_text(win, text: str):
     parts = [p.strip() for p in re.split(r"[\n;；]+", text) if p.strip()]
     if len(parts) <= 1:
         parts = [text.strip()]
-    return _js(win, FILL_JS % _json.dumps(parts, ensure_ascii=False)) or "no-input"
+    return _js(win, FILL_JS % (_json.dumps(text, ensure_ascii=False),
+                        _json.dumps(parts, ensure_ascii=False))) or "no-input"
 
 
 
