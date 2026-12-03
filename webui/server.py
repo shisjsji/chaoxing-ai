@@ -24,7 +24,30 @@ from webui import secret
 
 FROZEN = getattr(sys, "frozen", False)
 ROOT = Path(sys.executable).parent if FROZEN else Path(__file__).resolve().parent.parent
-PYTHON = Path(sys.executable) if FROZEN else ROOT / ".venv" / "Scripts" / "python.exe"
+
+
+def _venv_python(root: Path) -> Path:
+    """项目根目录下虚拟环境的解释器路径（按当前平台的目录布局）。"""
+    if os.name == "nt":
+        return root / ".venv" / "Scripts" / "python.exe"
+    return root / ".venv" / "bin" / "python"
+
+
+def _resolve_python(root: Path) -> Path:
+    """找任务子进程要用的解释器。
+
+    打包后就是自己；源码运行时优先项目里的 .venv。虚拟环境的布局分平台
+    （Windows 是 Scripts/python.exe，Linux/macOS 是 bin/python），没有项目
+    虚拟环境时退回当前解释器——控制台本来就是用它跑起来的，依赖一定齐，
+    这也顺带覆盖了自定义目录名的 venv。
+    """
+    if FROZEN:
+        return Path(sys.executable)
+    venv = _venv_python(root)
+    return venv if venv.exists() else Path(sys.executable)
+
+
+PYTHON = _resolve_python(ROOT)
 CONFIG_PATH = ROOT / "config.ini"
 SECRET_PATH = ROOT / "secret.dat"
 RUNTIME_CONFIG = ROOT / ".runtime-config.ini"
@@ -803,7 +826,7 @@ def _validate(cfg: dict) -> str | None:
     if not FROZEN and not (ROOT / "main.py").exists():
         return "找不到 main.py"
     if not PYTHON.exists():
-        return "找不到 .venv 解释器，请先创建虚拟环境"
+        return "找不到 Python 解释器：%s" % PYTHON
     return None
 
 
